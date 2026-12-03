@@ -30,6 +30,17 @@ export const splitSentences = (text: string) =>
     .split(/(?<=[.!?…])\s+/u)
     .filter(Boolean);
 
+const voiceKey = (l: Lang) => `sb-voice-${l}`;
+
+// Very slow speech stretches every sound and becomes hard to understand (badly on iPhone),
+// so the voice stays close to its natural pace; slower speeds mostly mean longer pauses
+// (see readSentence). Maps 0.25…1 to about 0.66…1.
+const clearRate = (rate: number) => 0.55 + rate * 0.45;
+
+const WORD_REPEATS = 3;
+const SHORT_WORD = 3; // words with this many letters or fewer are read once
+const PUNCT_RE = /[,.;:?¿!¡…"«»()]/g;
+
 const wordCount = (s: string) => s.split(' ').length;
 
 /** All the app state and the dictation flow. Screens are thin views over this. */
@@ -56,20 +67,33 @@ export class DictationStore {
 
   /* ---------- voices ---------- */
   readonly voices = computed(() => this.speech.voicesFor(this.lang()));
-  // keeps the chosen voice while it exists for the language, otherwise picks the best one
+  // keeps the chosen voice (also after a reload) while it exists for the language, otherwise picks the best one
   readonly voiceName = linkedSignal<SpeechSynthesisVoice[], string>({
     source: this.voices,
-    computation: (voices, previous) =>
-      previous && voices.some((v) => v.name === previous.value)
-        ? previous.value
-        : (bestVoice(voices, this.lang())?.name ?? ''),
+    computation: (voices, previous) => {
+      const has = (name?: string | null) => !!name && voices.some((v) => v.name === name);
+      const saved = store.get(voiceKey(this.lang()));
+      if (has(saved)) return saved!;
+      if (has(previous?.value)) return previous!.value;
+      return bestVoice(voices, this.lang())?.name ?? '';
+    },
   });
+  setVoice(name: string): void {
+    this.voiceName.set(name);
+    store.set(voiceKey(this.lang()), name);
+  }
 
   /* ---------- dictation text and options ---------- */
   readonly text = signal('');
   readonly canStart = computed(() => splitSentences(this.text()).length > 0);
   readonly readPunct = signal(true);
   readonly shortChunks = signal(false);
+  // after the whole sentence, each word alone, WORD_REPEATS times (instead of pieces of a few words)
+  readonly wordByWord = signal(store.get('sb-words') !== 'off');
+  setWordByWord(on: boolean): void {
+    this.wordByWord.set(on);
+    store.set('sb-words', on ? 'on' : 'off');
+  }
   readonly showText = signal(false);
   readonly countPunct = signal(false);
 
@@ -114,7 +138,7 @@ export class DictationStore {
   say(text: string, rate = this.rate()): Promise<void> {
     const voices = this.voices();
     const voice = voices.find((v) => v.name === this.voiceName()) ?? bestVoice(voices, this.lang());
-    return this.speech.say(text, this.lang(), rate, voice);
+    return this.speech.say(text, this.lang(), clearRate(rate), voice);
   }
   halt(): void {
     this.speech.halt();
@@ -160,17 +184,49 @@ export class DictationStore {
       .trim();
   }
 
-  // whole sentence, then piece by piece with time to write, then whole again; false if interrupted
+  // each word alone, several times with short pauses, then its punctuation once, then time to write
+  private async readWords(sentence: string, stillCurrent: () => boolean, slow: number): Promise<boolean> {
+    for (const word of sentence.split(' ')) {
+      const clean = word.replace(PUNCT_RE, '');
+      const marks = word.replace(/[^,.;:?¿!¡…"«»()]/g, '');
+      // tiny words ("el", "de", "y", "los", "con", "que") are easy: read only once
+      const times = clean.length <= SHORT_WORD ? 1 : WORD_REPEATS;
+      for (let i = 0; clean && i < times; i++) {
+        if (i > 0) await this.speech.wait(700 * Math.min(slow, 2));
+        if (!stillCurrent()) return false;
+        await this.say(clean);
+        if (!stillCurrent()) return false;
+      }
+      if (marks && this.readPunct()) {
+        await this.speech.wait(400);
+        if (!stillCurrent()) return false;
+        await this.say(this.spoken(marks));
+        if (!stillCurrent()) return false;
+      }
+      await this.speech.wait((1000 + clean.length * 200) * slow);
+      if (!stillCurrent()) return false;
+    }
+    return true;
+  }
+
+  // whole sentence, then word by word (or piece by piece) with time to write,
+  // then whole again; false if interrupted
   private async readSentence(sentence: string, runId: number): Promise<boolean> {
     const stillCurrent = () => this.speech.isCurrent(runId);
     const slow = Math.max(1, 0.8 / this.rate());
     await this.say(sentence);
     if (!stillCurrent()) return false;
-    for (const chunk of this.chunks(sentence)) {
-      await this.say(this.readPunct() ? this.spoken(chunk) : chunk);
-      if (!stillCurrent()) return false;
-      await this.speech.wait((1500 + wordCount(chunk) * 900) * slow);
-      if (!stillCurrent()) return false;
+    await this.speech.wait(1200);
+    if (!stillCurrent()) return false;
+    if (this.wordByWord()) {
+      if (!(await this.readWords(sentence, stillCurrent, slow))) return false;
+    } else {
+      for (const chunk of this.chunks(sentence)) {
+        await this.say(this.readPunct() ? this.spoken(chunk) : chunk);
+        if (!stillCurrent()) return false;
+        await this.speech.wait((1500 + wordCount(chunk) * 900) * slow);
+        if (!stillCurrent()) return false;
+      }
     }
     await this.say(sentence);
     if (!stillCurrent()) return false;

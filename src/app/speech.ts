@@ -3,11 +3,30 @@ import { Lang } from './i18n';
 
 export const langTag = (l: Lang) => (l === 'es' ? 'es-ES' : 'ca-ES');
 
-// prefers natural/neural voices, then one for the exact region, then any
-export function bestVoice(voices: SpeechSynthesisVoice[], lang: Lang): SpeechSynthesisVoice | undefined {
+// browsers don't say a voice's gender, so female voices are recognised by name
+// (Edge/Windows, Google, Apple voices for Spanish and Catalan)
+const FEMALE =
+  /elvira|abril|estrella|irene|laia|lia\b|triana|vera|ximena|helena|laura|herena|joana|alba|m[oó]nica|paulina|marisol|montserrat|google espa|female|mujer|dona/i;
+// high-quality voices: Edge "Natural"/"Online", Google neural, iPhone/Mac "Enhanced"/"Premium"
+const NATURAL = /natural|neural|online|enhanced|premium|mejorad/i;
+// iPhone/Mac novelty voices: robotic, hard for a child to understand
+const NOVELTY = /^(eddy|flo|grandma|grandpa|abuela|abuelo|reed|rocko|sandy|shelley|bells|boing|bubbles|cellos|jester|organ|superstar|trinoids|whisper|wobble|zarvox|albert|bad news|good news|fred|junior|kathy|ralph)\b/i;
+
+// clearest voice first: a natural female voice for the exact region, then any natural
+// female voice, then any female voice, then any natural voice, then the region, then any
+export function bestVoice(all: SpeechSynthesisVoice[], lang: Lang): SpeechSynthesisVoice | undefined {
+  const usable = all.filter((v) => !NOVELTY.test(v.name));
+  const voices = usable.length ? usable : all;
+  const region = (v: SpeechSynthesisVoice) => v.lang.replace('_', '-') === langTag(lang);
+  const female = (v: SpeechSynthesisVoice) => FEMALE.test(v.name);
+  const natural = (v: SpeechSynthesisVoice) => NATURAL.test(v.name) || NATURAL.test(v.voiceURI);
   return (
-    voices.find((v) => /natural|neural|online/i.test(v.name)) ||
-    voices.find((v) => v.lang.replace('_', '-') === langTag(lang)) ||
+    voices.find((v) => female(v) && natural(v) && region(v)) ||
+    voices.find((v) => female(v) && natural(v)) ||
+    voices.find((v) => female(v) && region(v)) ||
+    voices.find(female) ||
+    voices.find(natural) ||
+    voices.find(region) ||
     voices[0]
   );
 }
@@ -48,7 +67,7 @@ export class Speech {
       const u = new SpeechSynthesisUtterance(text);
       u.lang = langTag(lang);
       u.rate = rate;
-      u.pitch = 1.05;
+      u.pitch = 1; // the voice's natural pitch sounds clearest
       if (voice) u.voice = voice;
       u.onend = u.onerror = () => resolve();
       speechSynthesis.speak(u);

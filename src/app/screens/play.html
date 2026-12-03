@@ -55,7 +55,7 @@
   <summary>{{ t().voiceSet }}</summary>
   <div class="row">
     <label for="voice" class="muted">{{ t().voice }}</label>
-    <select id="voice" #voice (change)="store.voiceName.set(voice.value)">
+    <select id="voice" #voice (change)="store.setVoice(voice.value)">
       @for (v of store.voices(); track v.name) {
         <option [value]="v.name" [selected]="v.name === store.voiceName()">{{ v.name }}</option>
       } @empty {
@@ -71,6 +71,10 @@
   <label class="check">
     <input #short type="checkbox" [checked]="store.shortChunks()" (change)="store.shortChunks.set(short.checked)" />
     <span>{{ t().optShort }}</span>
+  </label>
+  <label class="check">
+    <input #words type="checkbox" [checked]="store.wordByWord()" (change)="store.setWordByWord(words.checked)" />
+    <span>{{ t().optWords }}</span>
   </label>
   <label class="check">
     <input #show type="checkbox" [checked]="store.showText()" (change)="store.showText.set(show.checked)" />
